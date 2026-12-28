@@ -1,11 +1,21 @@
 """RAG lexical: trechos com fontes e ranking BM25, sem API de embeddings."""
+import logging
 import math
 import re
 import unicodedata
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
+from pypdf import PdfReader
+
+# Avisos do leitor sobre PDFs fora do padrão não ajudam quem usa o chat.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
+
 PASTA_DOCUMENTOS = Path(__file__).resolve().parent / "documentos"
+# Tamanho máximo por tipo de arquivo, em bytes.
+LIMITES = {".md": 1_000_000, ".txt": 1_000_000, ".pdf": 10_000_000}
+LIMITE_PAGINAS = 200
 IGNORAR = set("a o as os de da do das dos e em um uma para por com que qual quais como no na nos nas ao quanto quantos quantas sobre meu minha este esta esse essa".split())
 
 
@@ -23,40 +33,61 @@ def indexar_documentos() -> list[dict]:
         return trechos
     for arquivo in sorted(raiz.rglob("*")):
         if (not arquivo.is_file() or arquivo.is_symlink()
-                or arquivo.suffix.lower() not in {".md", ".txt"}
+                or arquivo.suffix.lower() not in LIMITES
                 or any(p.startswith(".") for p in arquivo.relative_to(raiz).parts)
                 or not arquivo.resolve().is_relative_to(raiz)):
             continue
         try:
-            if arquivo.stat().st_size > 1_000_000:
+            dados = arquivo.stat()
+            if dados.st_size > LIMITES[arquivo.suffix.lower()]:
                 continue
-            linhas = arquivo.read_text(encoding="utf-8").splitlines()
+            if arquivo.suffix.lower() == ".pdf":
+                paginas = ler_pdf(arquivo, dados.st_mtime_ns, dados.st_size)
+            else:
+                paginas = [(None, arquivo.read_text(encoding="utf-8"))]
         except (OSError, UnicodeError):
             continue
-        # Janelas de até 12 linhas e 1.800 caracteres; linha longa também é dividida.
-        partes = [(n, linha[i:i + 1800]) for n, linha in enumerate(linhas, 1)
-                  for i in range(0, max(1, len(linha)), 1800)]
-        bloco = []
-        tamanho = 0
-        for numero, texto in partes:
-            if bloco and (len(bloco) >= 12 or tamanho + len(texto) > 1800):
-                trechos.append(criar_trecho(arquivo, raiz, bloco))
-                bloco, tamanho = [], 0
-            bloco.append((numero, texto))
-            tamanho += len(texto) + 1
-        if bloco:
-            trechos.append(criar_trecho(arquivo, raiz, bloco))
+        for pagina, texto in paginas:
+            trechos.extend(dividir(str(arquivo.relative_to(raiz)), pagina, texto))
     return [t for t in trechos if t["termos"]]
 
 
-def criar_trecho(arquivo, raiz, bloco):
+@lru_cache(maxsize=32)
+def ler_pdf(arquivo, modificado, tamanho):
+    """Texto de cada página. PDF com defeito, com senha ou só com imagens não gera trechos."""
+    try:
+        leitor = PdfReader(arquivo)
+        return [(n, pagina.extract_text() or "") for n, pagina in enumerate(leitor.pages[:LIMITE_PAGINAS], 1)]
+    except Exception as erro:  # O leitor levanta tipos variados conforme o defeito do arquivo.
+        logging.warning("PDF ignorado: %s (%s)", arquivo.name, type(erro).__name__)
+        return []
+
+
+def dividir(fonte, pagina, texto):
+    """Janelas de até 12 linhas e 1.800 caracteres; linha longa também é dividida."""
+    partes = [(n, linha[i:i + 1800]) for n, linha in enumerate(texto.splitlines(), 1)
+              for i in range(0, max(1, len(linha)), 1800)]
+    trechos, bloco, tamanho = [], [], 0
+    for numero, linha in partes:
+        if bloco and (len(bloco) >= 12 or tamanho + len(linha) > 1800):
+            trechos.append(criar_trecho(fonte, pagina, bloco))
+            bloco, tamanho = [], 0
+        bloco.append((numero, linha))
+        tamanho += len(linha) + 1
+    if bloco:
+        trechos.append(criar_trecho(fonte, pagina, bloco))
+    return trechos
+
+
+def criar_trecho(fonte, pagina, bloco):
     texto = "\n".join(linha for _, linha in bloco)
-    return {"fonte": str(arquivo.relative_to(raiz)), "linha_inicio": bloco[0][0],
-            "linha_fim": bloco[-1][0], "texto": texto, "termos": termos(texto)}
+    trecho = {"fonte": fonte, "linha_inicio": bloco[0][0], "linha_fim": bloco[-1][0],
+              "texto": texto, "termos": termos(texto)}
+    return trecho | {"pagina": pagina} if pagina else trecho
 
 
 def buscar_documentos(pergunta: str, limite: int = 3) -> dict:
-    """Busca trechos em documentos .md/.txt por palavras; devolve texto e fontes."""
+    """Busca trechos em documentos .md, .txt e .pdf por palavras; devolve texto e fontes."""
     if not pergunta.strip() or len(pergunta) > 2000:
         return {"resultados": [], "aviso": "Informe uma pergunta entre 1 e 2.000 caracteres."}
     if not 1 <= limite <= 5:

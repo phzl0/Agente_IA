@@ -9,6 +9,8 @@ load_dotenv(PASTA_PROJETO / ".env")
 MODELO = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 SERVIDOR_MCP = PASTA_PROJETO / "servidor_mcp.py"
 LIMITE_RODADAS = 3
+# Total de tentativas por pedido ao Gemini, contando a primeira.
+TENTATIVAS = 3
 
 
 def obter_chave() -> str:

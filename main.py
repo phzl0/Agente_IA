@@ -2,16 +2,16 @@
 import asyncio
 import sys
 
-from google import genai
-from google.genai import types
+from google.genai import errors
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from config import LIMITE_RODADAS, MODELO, PASTA_PROJETO, SERVIDOR_MCP, obter_chave
+from agente import Conversa, criar_cliente, explicar_erro, processar_mensagem
+from config import MODELO, PASTA_PROJETO, SERVIDOR_MCP, obter_chave
 
 
-from instrucoes import INSTRUCOES
-from agente import declarar_ferramentas, processar_mensagem
+async def mostrar(texto):
+    print(texto, end="", flush=True)
 
 
 async def executar():
@@ -30,16 +30,9 @@ async def executar():
             nomes = {ferramenta.name for ferramenta in catalogo.tools}
             print(f"[MCP] Conectado. Ferramentas: {', '.join(sorted(nomes))}")
 
-            with genai.Client(api_key=chave) as cliente:
+            with criar_cliente(chave) as cliente:
                 async with cliente.aio as cliente_async:
-                    conversa = cliente_async.chats.create(
-                        model=MODELO,
-                        config=types.GenerateContentConfig(
-                            tools=[declarar_ferramentas(catalogo.tools)],
-                            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                            system_instruction=INSTRUCOES,
-                        ),
-                    )
+                    conversa = Conversa(cliente_async, catalogo.tools)
                     print(f"Assistente de Projetos | modelo: {MODELO}")
                     print("Digite 'sair' para encerrar.")
                     while True:
@@ -51,7 +44,20 @@ async def executar():
                             break
                         if not mensagem:
                             continue
-                        await processar_mensagem(conversa, sessao, nomes, mensagem)
+                        print("\nAssistente: ", end="", flush=True)
+                        recebido = []
+
+                        async def ao_receber(texto):
+                            recebido.append(texto)
+                            await mostrar(texto)
+
+                        try:
+                            resposta = await processar_mensagem(
+                                conversa, sessao, nomes, mensagem, ao_receber=ao_receber)
+                        except errors.APIError as erro:
+                            print(f"\n{explicar_erro(erro)}", file=sys.stderr)
+                            continue
+                        print("" if recebido else resposta)
     print("Assistente: Até mais!")
 
 

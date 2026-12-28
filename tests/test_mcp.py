@@ -2,25 +2,25 @@
 import sys
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from google.genai import types
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from config import PASTA_PROJETO, SERVIDOR_MCP
-from main import declarar_ferramentas, processar_mensagem
+from agente import declarar_ferramentas, processar_mensagem
 
 
 class ConversaSimulada:
     def __init__(self):
+        self.historico = []
         self.mensagens = []
 
-    async def send_message(self, mensagem):
-        self.mensagens.append(mensagem)
+    async def enviar(self, partes, com_ferramentas, ao_receber):
+        self.mensagens.append(partes)
         if len(self.mensagens) == 1:
-            return SimpleNamespace(function_calls=[types.FunctionCall(name="listar_arquivos", args={})])
-        return SimpleNamespace(function_calls=None, text="Lista recebida.")
+            return "", [types.FunctionCall(name="listar_arquivos", args={})]
+        return "Lista recebida.", []
 
 
 class IntegracaoMCP(unittest.IsolatedAsyncioTestCase):
