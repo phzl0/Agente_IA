@@ -8,16 +8,15 @@ import secrets
 import sqlite3
 import time
 import armazenamento as db
-from instrucoes import INSTRUCOES
 
 from fastapi import FastAPI, HTTPException, Depends, Request, Response
 from pydantic import BaseModel, Field
-from google import genai
-from google.genai import types
+from fastapi.responses import StreamingResponse
+from google.genai import errors, types
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from agente import declarar_ferramentas, processar_mensagem
+from agente import Conversa, criar_cliente, explicar_erro, processar_mensagem
 from config import MODELO, PASTA_PROJETO, SERVIDOR_MCP, obter_chave
 
 def exigir_sessao(request: Request):
@@ -77,7 +76,11 @@ def extrair_fontes(eventos):
     return fontes
 
 
-async def responder(pedido):
+async def _ignorar(*_):
+    pass
+
+
+async def responder(pedido, ao_receber=_ignorar, ao_usar_ferramenta=_ignorar):
     chave = obter_chave()
     parametros = StdioServerParameters(command=sys.executable, args=[str(SERVIDOR_MCP)], cwd=str(PASTA_PROJETO))
     eventos = []
@@ -85,22 +88,18 @@ async def responder(pedido):
         async with ClientSession(leitura, escrita) as sessao:
             await sessao.initialize()
             catalogo = await sessao.list_tools()
-            async with genai.Client(api_key=chave).aio as cliente:
-                conversa = cliente.chats.create(
-                    model=MODELO,
-                    history=[types.Content(role=m.role, parts=[types.Part.from_text(text=m.text)]) for m in pedido.historico],
-                    config=types.GenerateContentConfig(
-                        tools=[declarar_ferramentas(catalogo.tools)],
-                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                        system_instruction=INSTRUCOES,
-                    ),
-                )
-                texto = await processar_mensagem(conversa, sessao, {f.name for f in catalogo.tools}, pedido.mensagem, eventos)
+            async with criar_cliente(chave).aio as cliente:
+                historico = [types.Content(role=m.role, parts=[types.Part.from_text(text=m.text)])
+                             for m in pedido.historico]
+                conversa = Conversa(cliente, catalogo.tools, historico)
+                texto = await processar_mensagem(
+                    conversa, sessao, {f.name for f in catalogo.tools}, pedido.mensagem, eventos,
+                    ao_receber, ao_usar_ferramenta)
     return {"resposta": texto, "eventos": eventos, "fontes": extrair_fontes(eventos)}
 
 
-@app.post("/api/chat")
-async def chat(pedido: Pedido, conta_id: int = Depends(exigir_sessao)):
+def preparar(pedido, conta_id):
+    """Valida o pedido e carrega a conversa. Erros daqui saem antes de a resposta começar."""
     if not pedido.mensagem.strip():
         raise HTTPException(422, "Digite uma mensagem.")
     try:
@@ -113,16 +112,74 @@ async def chat(pedido: Pedido, conta_id: int = Depends(exigir_sessao)):
         raise HTTPException(404, "Conversa não encontrada.")
     mensagens = anterior['mensagens'] if anterior else []
     pedido.historico = [Mensagem(role=m["role"], text=m["text"][:12000]) for m in mensagens[-40:]]
+    return identificador, mensagens
+
+
+async def consultar(pedido, identificador, mensagens, conta_id, **avisos):
+    """Consulta o agente e salva a conversa. Falhas viram HTTPException com texto para a tela."""
     try:
-        resultado = await asyncio.wait_for(responder(pedido), timeout=90)
-        mensagens += [{"role":"user","text":pedido.mensagem},{"role":"model","text":resultado['resposta']}]
-        db.salvar(identificador,mensagens,resultado['eventos'],resultado['fontes'], conta_id)
-        return resultado | {"conversa_id":identificador}
+        resultado = await asyncio.wait_for(responder(pedido, **avisos), timeout=90)
+        mensagens += [{"role": "user", "text": pedido.mensagem}, {"role": "model", "text": resultado['resposta']}]
+        db.salvar(identificador, mensagens, resultado['eventos'], resultado['fontes'], conta_id)
+        return resultado | {"conversa_id": identificador}
     except TimeoutError:
         raise HTTPException(504, "A consulta demorou demais. Tente novamente.") from None
-    except Exception:
+    except Exception as erro:
         logging.exception("Falha na consulta do agente")
-        raise HTTPException(502, "Não foi possível consultar o agente. Verifique o terminal do backend e a cota da API.") from None
+        falha_api = achar_erro_api(erro)
+        detalhe = explicar_erro(falha_api) if falha_api else (
+            "Não foi possível consultar o agente. Verifique o terminal do backend e a cota da API.")
+        raise HTTPException(502, detalhe) from None
+
+
+def achar_erro_api(erro):
+    """O MCP agrupa as falhas que atravessam a sessão; procura a do Gemini dentro do grupo."""
+    if isinstance(erro, errors.APIError):
+        return erro
+    for interno in getattr(erro, "exceptions", ()):
+        if achado := achar_erro_api(interno):
+            return achado
+    return None
+
+
+@app.post("/api/chat")
+async def chat(pedido: Pedido, conta_id: int = Depends(exigir_sessao)):
+    identificador, mensagens = preparar(pedido, conta_id)
+    return await consultar(pedido, identificador, mensagens, conta_id)
+
+
+@app.post("/api/chat/ao-vivo")
+async def chat_ao_vivo(pedido: Pedido, conta_id: int = Depends(exigir_sessao)):
+    """Uma linha JSON por aviso: texto, ferramenta e, por último, fim ou erro."""
+    identificador, mensagens = preparar(pedido, conta_id)
+    return StreamingResponse(transmitir(pedido, identificador, mensagens, conta_id),
+                             media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+
+async def transmitir(pedido, identificador, mensagens, conta_id):
+    fila = asyncio.Queue()
+
+    async def trabalhar():
+        try:
+            resultado = await consultar(
+                pedido, identificador, mensagens, conta_id,
+                ao_receber=lambda texto: fila.put({"tipo": "texto", "texto": texto}),
+                ao_usar_ferramenta=lambda nome: fila.put({"tipo": "ferramenta", "nome": nome}))
+            await fila.put({"tipo": "fim"} | resultado)
+        except HTTPException as erro:
+            await fila.put({"tipo": "erro", "detail": erro.detail})
+
+    # A sessão MCP precisa abrir e fechar na mesma tarefa; por isso o trabalho não fica no gerador.
+    tarefa = asyncio.create_task(trabalhar())
+    try:
+        while True:
+            aviso = await fila.get()
+            yield json.dumps(aviso, ensure_ascii=False) + "\n"
+            if aviso["tipo"] in ("fim", "erro"):
+                break
+    finally:
+        # Se a pessoa fechar a página, a consulta para e não gasta mais cota.
+        tarefa.cancel()
 
 
 class Credenciais(BaseModel):

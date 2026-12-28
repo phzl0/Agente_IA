@@ -162,9 +162,9 @@ No chat, teste:
 - **Ferramenta MCP:** “Liste os arquivos da pasta principal deste projeto.”
 - **RAG:** “Consulte os documentos: quanto XP uma missão diária concede?”
 
-O documento `documentos/exemplo_progress_hub.md` contém **regras fictícias de demonstração**, incluindo 300 XP por missão diária. Abra **Contexto** para ver as ferramentas utilizadas e os trechos recuperados na última consulta. Esses dados aparecem quando a resposta termina, sem streaming.
+O documento `documentos/exemplo_progress_hub.md` contém **regras fictícias de demonstração**, incluindo 300 XP por missão diária. Abra **Contexto** para ver as ferramentas utilizadas e os trechos recuperados na última consulta. A resposta aparece aos poucos; esses dados chegam quando ela termina.
 
-Adicione arquivos `.md` e `.txt` em UTF-8 na pasta `documentos/`, inclusive em subpastas. A próxima busca já usa o conteúdo atualizado: não precisa indexar manualmente. Os trechos encontrados são enviados à API Gemini para gerar a resposta.
+Adicione arquivos `.pdf`, `.md` e `.txt` (os de texto em UTF-8) na pasta `documentos/`, inclusive em subpastas. A próxima busca já usa o conteúdo atualizado: não precisa indexar manualmente. Os trechos encontrados são enviados à API Gemini para gerar a resposta.
 
 ## Atualizar uma instalação existente
 
@@ -220,9 +220,9 @@ Para abrir novamente, inicie o backend e depois execute `npm run dev` na pasta `
 | “Configure GEMINI_API_KEY” | Confira o `.env` na raiz, o nome da variável e se o arquivo não foi salvo como `.env.txt`. Reinicie o backend após editar. |
 | “API configurada”, mas o chat falha | O indicador confirma apenas a presença da chave. Veja o erro no terminal Python: credenciais, cota, modelo ou acesso à internet podem impedir a consulta. |
 | Modelo não encontrado / erro 404 | Ajuste `GEMINI_MODEL` para um modelo compatível disponível à sua conta e reinicie o backend. |
-| Limite de requisições / erro 429 | Verifique as cotas do projeto no Google AI Studio e aguarde a liberação indicada pelo provedor. |
+| Limite de requisições / erro 429 | O agente tenta até 3 vezes antes de mostrar o erro. Verifique as cotas do projeto no Google AI Studio e aguarde a liberação indicada pelo provedor. |
 | Conversa nova não aparece na lista | Ela é salva depois da primeira resposta concluída com sucesso. Conversas vazias ou solicitações que falharam não criam histórico. |
-| RAG não encontra uma resposta | Use `.md` ou `.txt` em UTF-8 dentro de `documentos/` e termos presentes no texto. A busca é por palavras, não por significado. |
+| RAG não encontra uma resposta | Use `.pdf` com texto selecionável, `.md` ou `.txt` em UTF-8 dentro de `documentos/` e termos presentes no texto. A busca é por palavras, não por significado. |
 
 ## Conta, perfil e dados locais
 
@@ -265,7 +265,7 @@ Digite `sair` ou pressione `Ctrl+C` para encerrar. A própria CLI inicia e encer
 | Backend web | Python, FastAPI e Uvicorn |
 | Modelo | API Gemini pelo SDK `google-genai` |
 | Ferramentas | MCP Python SDK v1, transporte local `stdio` |
-| RAG | Recuperação lexical BM25, índice em memória |
+| RAG | Recuperação lexical BM25, índice em memória; PDFs lidos com `pypdf` |
 | Persistência | SQLite |
 | Respostas | Markdown com `react-markdown` e `remark-gfm` |
 
@@ -278,13 +278,14 @@ O modelo solicita uma ferramenta; o Python executa. MCP padroniza a conexão. RA
 | `config.py` | Carrega `.env`, chave, modelo e caminhos |
 | `api.py` | Endpoints de chat, conta, perfil e conversas; conexão com Gemini e MCP na web |
 | `main.py` | Entrada da CLI e conexão com Gemini/MCP pelo terminal |
-| `agente.py` | Ciclo compartilhado de pedidos e resultados de ferramentas |
+| `agente.py` | Ciclo compartilhado: histórico, resposta em partes, novas tentativas e ferramentas |
 | `instrucoes.py` | Comportamento geral e padrão de resposta do modelo |
 | `servidor_mcp.py` | Registro das ferramentas `listar_arquivos` e `buscar_documentos` |
 | `ferramentas.py` | Lista nomes de arquivos na raiz do projeto |
 | `rag.py` | Divide documentos em trechos e recupera os relevantes |
 | `armazenamento.py` | Conta, sessões e conversas no SQLite |
 | `frontend/src/App.tsx` | Chat, histórico, perfil e painel Contexto |
+| `frontend/src/fluxo.ts` | Leitura da resposta ao vivo |
 | `frontend/src/Resposta.tsx` | Negrito, listas, tabelas, cards e código com botão de copiar |
 | `frontend/vite.config.ts` | Porta da interface e proxy de `/api` para FastAPI |
 
@@ -292,9 +293,10 @@ O modelo solicita uma ferramenta; o Python executa. MCP padroniza a conexão. RA
 
 - Não há busca na internet: notícias, preços ou mudanças recentes não são verificados pelo agente.
 - O RAG usa palavras e BM25, sem embeddings ou banco vetorial; sinônimos sem palavras em comum podem não ser encontrados.
-- PDFs e upload pela interface ainda não são suportados. Arquivos ocultos, links simbólicos, textos inválidos em UTF-8 e arquivos maiores que 1 MB são ignorados.
+- Upload pela interface ainda não é suportado. Arquivos ocultos, links simbólicos, textos inválidos em UTF-8 e textos maiores que 1 MB são ignorados.
+- PDFs: até 10 MB e as primeiras 200 páginas. PDFs digitalizados (só imagem), com senha ou com defeito não geram trechos.
 - Trechos de até 1.800 caracteres e 12 linhas; a ferramenta retorna até 3 trechos por padrão, com limite máximo de 5.
-- Cada turno permite até três rodadas de ferramentas. A listagem informa somente nomes; as ferramentas atuais não editam arquivos nem executam comandos.
+- Cada turno permite até três rodadas de ferramentas; depois disso, o agente responde com o que já encontrou. A listagem informa somente nomes; as ferramentas atuais não editam arquivos nem executam comandos.
 - Fontes e respostas são geradas com auxílio do modelo; uma citação não garante que a conclusão esteja correta.
 - HTML bruto não é executado no chat. Markdown é suportado, mas LaTeX e diagramas interativos ainda não.
 
@@ -320,6 +322,6 @@ npm test
 npm run build
 ```
 
-Os testes do backend verificam API, conta/senha, persistência, MCP real e recuperação RAG com o Gemini simulado, sem chave ou consumo de cota. O frontend testa a renderização Markdown e bloqueio de HTML executável. A geração real exige a chave local do usuário.
+O GitHub roda estas verificações em cada PR e na `main`. Os testes do backend verificam API, conta/senha, persistência, MCP real e recuperação RAG com o Gemini simulado, sem chave ou consumo de cota. O frontend testa a renderização Markdown e bloqueio de HTML executável. A geração real exige a chave local do usuário.
 
 Os scripts `testar_ia.py`, `listar_modelos.py` e `verificar_config.py` permanecem como exemplos das etapas iniciais de aprendizado. As entradas principais são a interface web e `main.py`.

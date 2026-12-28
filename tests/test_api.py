@@ -41,27 +41,10 @@ class APIWeb(unittest.TestCase):
 
 class FluxoWebMCP(unittest.IsolatedAsyncioTestCase):
     async def test_backend_com_mcp_real_e_modelo_simulado(self):
-        from types import SimpleNamespace
-        from google.genai import types
         from api import Pedido, responder
-        class Conversa:
-            def __init__(self):
-                self.rodada=0
-            async def send_message(self, mensagem):
-                self.rodada+=1
-                if self.rodada==1:
-                    return SimpleNamespace(function_calls=[types.FunctionCall(name='buscar_documentos',args={'pergunta':'missão diária XP'})])
-                return SimpleNamespace(function_calls=None,text='300 XP [exemplo_progress_hub.md:1-12]')
-        class Cliente:
-            aio=None
-            def __init__(self, **kwargs):
-                self.aio=self
-                self.chats=SimpleNamespace(create=lambda **kwargs:Conversa())
-            async def __aenter__(self):
-                return self
-            async def __aexit__(self,*args):
-                pass
-        with patch('api.obter_chave',return_value='teste'),patch('api.genai.Client',Cliente):
+        from tests.gemini_falso import GeminiFalso, ferramenta, texto
+        with GeminiFalso([ferramenta('buscar_documentos', pergunta='missão diária XP')],
+                         [texto('300 XP [exemplo_progress_hub.md:1-12]')]):
             resultado=await responder(Pedido(mensagem='Quanto XP?'))
         self.assertIn('300',resultado['resposta'])
         self.assertEqual(resultado['eventos'][0]['ferramenta'],'buscar_documentos')
