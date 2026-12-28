@@ -17,7 +17,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from agente import Conversa, criar_cliente, explicar_erro, processar_mensagem
-from config import MODELO, PASTA_PROJETO, SERVIDOR_MCP, obter_chave
+from config import BUSCA_SEMANTICA, MODELO, PASTA_PROJETO, SERVIDOR_MCP, obter_chave
 
 def exigir_sessao(request: Request):
     conta_id = db.conta_da_sessao(request.cookies.get("agente_sessao"))
@@ -51,7 +51,7 @@ async def status():
         configurado = True
     except ValueError:
         configurado = False
-    return {"configurado": configurado, "modelo": MODELO}
+    return {"configurado": configurado, "modelo": MODELO, "busca_semantica": BUSCA_SEMANTICA}
 
 
 def extrair_fontes(eventos):
