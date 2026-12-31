@@ -1,12 +1,54 @@
-# Agente IA — Beta
+# Agente IA
 
-> **Projeto em fase beta.** Interface, recursos e integrações estão em evolução. Desenvolvido para aprender na prática como um agente conecta uma interface, um modelo de linguagem, ferramentas MCP e busca em documentos com RAG.
+> Assistente de conversa que consulta os seus documentos e usa ferramentas, pelo navegador ou pelo terminal.
 
-Assistente de IA com **chat web em React**, **backend Python/FastAPI**, **API Gemini**, **servidor MCP local** e **RAG lexical**. Também pode ser utilizado pelo terminal (CLI).
+**Status:** beta para uso local · **Linguagens principais:** Python e TypeScript
 
-## Comece aqui: executar no seu computador
+## O que faz
 
-O projeto funciona localmente, sem Docker ou hospedagem contratada. **É necessário ter internet e uma chave própria da API Gemini para receber respostas da IA.** A instalação das dependências também precisa de internet.
+Responde perguntas em um chat e, quando precisa, procura trechos nos documentos da pasta `documentos/` ou usa uma ferramenta. As conversas ficam salvas por conta, e o painel **Contexto** mostra os trechos e as ferramentas usados na última resposta.
+
+O projeto foi criado para estudar, na prática, como uma interface, um modelo de linguagem, ferramentas e busca em documentos trabalham juntos.
+
+## Principais recursos
+
+- Chat web com a resposta aparecendo aos poucos, e chat pelo terminal.
+- Busca em arquivos PDF, Markdown e texto, com as fontes à vista.
+- Ferramentas ligadas pelo protocolo MCP.
+- Contas locais com senha, cada uma com as próprias conversas.
+- Respostas com tabelas, listas e código com botão de copiar.
+
+## Como foi desenvolvido
+
+```text
+Navegador (React) ─┐
+                   ├─> agente (Python) ─> API Gemini
+Terminal (CLI) ────┘        │
+                            └─> servidor MCP ─> arquivos e busca em documentos
+```
+
+1. **Um agente, duas entradas:** o chat web e o terminal usam o mesmo ciclo, em `agente.py`.
+2. **Ferramentas separadas:** o modelo pede uma ferramenta e o Python a executa. O protocolo MCP padroniza essa conexão, por `stdio`.
+3. **Busca em documentos (RAG):** os arquivos são divididos em trechos e ordenados pelo algoritmo BM25. Os melhores trechos vão junto com a pergunta. Em perguntas gerais, a busca pode não ser usada.
+4. **Dados locais:** contas, sessões e conversas ficam em SQLite, com a senha guardada como hash scrypt.
+5. **Testes sem gasto:** o provedor é simulado, então os testes não usam chave nem cota.
+
+## Tecnologias
+
+| Camada | Ferramentas |
+| --- | --- |
+| Linguagens | Python, TypeScript e CSS |
+| Interface | React, Vite, `react-markdown` e `remark-gfm` |
+| Servidor | FastAPI e Uvicorn |
+| Modelo de linguagem | API Gemini (`google-genai`) |
+| Ferramentas do agente | MCP Python SDK |
+| Leitura de documentos | BM25 em memória e `pypdf` |
+| Banco de dados | SQLite |
+| Testes | unittest, Node.js e GitHub Actions |
+
+## Como executar
+
+O projeto funciona localmente, sem Docker ou hospedagem contratada. **É necessário ter internet e uma chave própria da API Gemini para receber respostas.** A instalação das dependências também precisa de internet.
 
 Cada pessoa usa sua própria chave. Disponibilidade dos modelos, cotas gratuitas e cobrança dependem da conta no Google; o projeto não inclui créditos nem garante uso gratuito. A chave fica no backend, no arquivo `.env`.
 
@@ -257,21 +299,7 @@ python main.py
 
 Digite `sair` ou pressione `Ctrl+C` para encerrar. A própria CLI inicia e encerra o servidor MCP.
 
-## Tecnologias e fluxo
-
-| Camada | Tecnologia / responsabilidade |
-| --- | --- |
-| Interface | React, TypeScript e Vite |
-| Backend web | Python, FastAPI e Uvicorn |
-| Modelo | API Gemini pelo SDK `google-genai` |
-| Ferramentas | MCP Python SDK v1, transporte local `stdio` |
-| RAG | Recuperação lexical BM25, índice em memória; PDFs lidos com `pypdf` |
-| Persistência | SQLite |
-| Respostas | Markdown com `react-markdown` e `remark-gfm` |
-
-**Fluxo web:** React → FastAPI → agente → Gemini → pedido de ferramenta → MCP → função local / RAG → resultado ao Gemini → resposta no chat.
-
-O modelo solicita uma ferramenta; o Python executa. MCP padroniza a conexão. RAG busca trechos e fontes para fundamentar a geração. Quando uma pergunta é geral, o modelo pode responder sem consultar os documentos.
+## Estrutura
 
 | Arquivo | Onde a implementação acontece |
 | --- | --- |
@@ -289,7 +317,7 @@ O modelo solicita uma ferramenta; o Python executa. MCP padroniza a conexão. RA
 | `frontend/src/Resposta.tsx` | Negrito, listas, tabelas, cards e código com botão de copiar |
 | `frontend/vite.config.ts` | Porta da interface e proxy de `/api` para FastAPI |
 
-## Limites da beta
+## Limites
 
 - Não há busca na internet: notícias, preços ou mudanças recentes não são verificados pelo agente.
 - O RAG usa palavras e BM25, sem embeddings ou banco vetorial; sinônimos sem palavras em comum podem não ser encontrados.
@@ -300,7 +328,7 @@ O modelo solicita uma ferramenta; o Python executa. MCP padroniza a conexão. RA
 - Fontes e respostas são geradas com auxílio do modelo; uma citação não garante que a conclusão esteja correta.
 - HTML bruto não é executado no chat. Markdown é suportado, mas LaTeX e diagramas interativos ainda não.
 
-## Verificações
+## Testes
 
 **Backend — Linux, com `.venv` ativa:**
 
@@ -325,3 +353,7 @@ npm run build
 O GitHub roda estas verificações em cada PR e na `main`. Os testes do backend verificam API, conta/senha, persistência, MCP real e recuperação RAG com o Gemini simulado, sem chave ou consumo de cota. O frontend testa a renderização Markdown e bloqueio de HTML executável. A geração real exige a chave local do usuário.
 
 Os scripts `testar_ia.py`, `listar_modelos.py` e `verificar_config.py` permanecem como exemplos das etapas iniciais de aprendizado. As entradas principais são a interface web e `main.py`.
+
+## Autor
+
+[phzl0](https://github.com/phzl0)
