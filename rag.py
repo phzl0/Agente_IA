@@ -1,4 +1,4 @@
-"""RAG lexical: trechos com fontes e ranking BM25, sem API de embeddings."""
+"""RAG: trechos com fontes, ranking por palavras (BM25) e, se ligado, também por significado."""
 import logging
 import math
 import re
@@ -8,6 +8,9 @@ from functools import lru_cache
 from pathlib import Path
 
 from pypdf import PdfReader
+
+import semantica
+from config import BUSCA_SEMANTICA
 
 # Avisos do leitor sobre PDFs fora do padrão não ajudam quem usa o chat.
 logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -86,8 +89,23 @@ def criar_trecho(fonte, pagina, bloco):
     return trecho | {"pagina": pagina} if pagina else trecho
 
 
+def ordenar_por_palavras(consulta, indice):
+    """BM25: posições dos trechos com alguma palavra da pergunta, da mais para a menos relevante."""
+    media = sum(len(t["termos"]) for t in indice) / len(indice)
+    frequencia = Counter(p for t in indice for p in set(t["termos"]))
+    pontos = {}
+    for posicao, trecho in enumerate(indice):
+        contagem = Counter(trecho["termos"])
+        for termo in consulta:
+            if tf := contagem[termo]:
+                idf = math.log(1 + (len(indice) - frequencia[termo] + .5) / (frequencia[termo] + .5))
+                pontos[posicao] = pontos.get(posicao, 0) + idf * tf * 2.5 / (
+                    tf + 1.5 * (.25 + .75 * len(trecho["termos"]) / media))
+    return sorted(pontos, key=pontos.get, reverse=True), pontos
+
+
 def buscar_documentos(pergunta: str, limite: int = 3) -> dict:
-    """Busca trechos em documentos .md, .txt e .pdf por palavras; devolve texto e fontes."""
+    """Busca trechos em documentos .md, .txt e .pdf; devolve texto e fontes."""
     if not pergunta.strip() or len(pergunta) > 2000:
         return {"resultados": [], "aviso": "Informe uma pergunta entre 1 e 2.000 caracteres."}
     if not 1 <= limite <= 5:
@@ -96,20 +114,28 @@ def buscar_documentos(pergunta: str, limite: int = 3) -> dict:
     consulta = set(termos(pergunta))
     if not indice or not consulta:
         return {"resultados": [], "aviso": "Sem documentos ou termos úteis para buscar."}
-    media = sum(len(t["termos"]) for t in indice) / len(indice)
-    frequencia = Counter(p for t in indice for p in set(t["termos"]))
-    ranking = []
-    for trecho in indice:
-        contagem = Counter(trecho["termos"])
-        pontos = 0.0
-        for termo in consulta:
-            tf = contagem[termo]
-            if tf:
-                idf = math.log(1 + (len(indice) - frequencia[termo] + .5) / (frequencia[termo] + .5))
-                pontos += idf * tf * 2.5 / (tf + 1.5 * (.25 + .75 * len(trecho["termos"]) / media))
-        if pontos > 0:
-            ranking.append({k: v for k, v in trecho.items() if k != "termos"} | {"pontuacao": round(pontos, 4)})
-    ranking.sort(key=lambda r: r["pontuacao"], reverse=True)
-    return {"resultados": ranking[:limite], "metodo": "BM25 lexical",
-            "aviso": "Use apenas evidências pertinentes; coincidência de palavras não garante resposta."
-            if ranking else "Nenhum trecho relacionado foi encontrado. Não invente a resposta."}
+    ordem, pontos = ordenar_por_palavras(consulta, indice)
+    metodo, notas = "BM25 lexical", None
+    if BUSCA_SEMANTICA:
+        try:
+            notas = semantica.similaridades(pergunta, indice)
+        except Exception as erro:  # Sem internet, cota ou chave, a busca por palavras continua valendo.
+            logging.warning("Busca por significado indisponível: %s", type(erro).__name__)
+            metodo = "BM25 lexical (busca por significado indisponível agora)"
+    if notas:
+        metodo = "BM25 + significado"
+        ordem, pontos = juntar(ordem, sorted(range(len(indice)), key=notas.__getitem__, reverse=True)[:10])
+    resultados = [{k: v for k, v in indice[p].items() if k != "termos"} | {"pontuacao": round(pontos[p], 4)}
+                  | ({"similaridade": round(notas[p], 3)} if notas else {}) for p in ordem[:limite]]
+    return {"resultados": resultados, "metodo": metodo,
+            "aviso": "Use apenas evidências pertinentes; semelhança com a pergunta não garante resposta."
+            if resultados else "Nenhum trecho relacionado foi encontrado. Não invente a resposta."}
+
+
+def juntar(*ordens):
+    """Junta as listas pela posição em cada uma (RRF), já que as notas não têm a mesma escala."""
+    pontos = {}
+    for ordem in ordens:
+        for lugar, trecho in enumerate(ordem, 1):
+            pontos[trecho] = pontos.get(trecho, 0) + 1 / (60 + lugar)
+    return sorted(pontos, key=pontos.get, reverse=True), pontos

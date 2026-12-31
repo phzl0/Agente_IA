@@ -208,6 +208,16 @@ O documento `documentos/exemplo_progress_hub.md` contém **regras fictícias de 
 
 Adicione arquivos `.pdf`, `.md` e `.txt` (os de texto em UTF-8) na pasta `documentos/`, inclusive em subpastas. A próxima busca já usa o conteúdo atualizado: não precisa indexar manualmente. Os trechos encontrados são enviados à API Gemini para gerar a resposta.
 
+### Busca por significado (opcional)
+
+Por padrão a busca encontra palavras iguais. Para achar também frases com o mesmo sentido, como "devolver" e "arrependimento da compra", acrescente ao `.env` e reinicie o backend:
+
+```dotenv
+BUSCA_SEMANTICA=1
+```
+
+**O que muda na privacidade:** sem ela, só os trechos encontrados vão para o Gemini. Com ela, o texto de **todos** os documentos é enviado uma vez, para calcular os vetores. Os vetores ficam em `.data/vetores.db`, e só trechos novos ou editados são enviados de novo. As duas buscas são combinadas; se o Gemini falhar, a busca por palavras continua funcionando.
+
 ## Atualizar uma instalação existente
 
 Pare backend e interface com `Ctrl+C` nos respectivos terminais antes de atualizar. Na raiz do projeto:
@@ -264,7 +274,7 @@ Para abrir novamente, inicie o backend e depois execute `npm run dev` na pasta `
 | Modelo não encontrado / erro 404 | Ajuste `GEMINI_MODEL` para um modelo compatível disponível à sua conta e reinicie o backend. |
 | Limite de requisições / erro 429 | O agente tenta até 3 vezes antes de mostrar o erro. Verifique as cotas do projeto no Google AI Studio e aguarde a liberação indicada pelo provedor. |
 | Conversa nova não aparece na lista | Ela é salva depois da primeira resposta concluída com sucesso. Conversas vazias ou solicitações que falharam não criam histórico. |
-| RAG não encontra uma resposta | Use `.pdf` com texto selecionável, `.md` ou `.txt` em UTF-8 dentro de `documentos/` e termos presentes no texto. A busca é por palavras, não por significado. |
+| RAG não encontra uma resposta | Use `.pdf` com texto selecionável, `.md` ou `.txt` em UTF-8 dentro de `documentos/` e termos presentes no texto, ou ligue a busca por significado. |
 
 ## Conta, perfil e dados locais
 
@@ -311,8 +321,11 @@ Digite `sair` ou pressione `Ctrl+C` para encerrar. A própria CLI inicia e encer
 | `servidor_mcp.py` | Registro das ferramentas `listar_arquivos` e `buscar_documentos` |
 | `ferramentas.py` | Lista nomes de arquivos na raiz do projeto |
 | `rag.py` | Divide documentos em trechos e recupera os relevantes |
+| `semantica.py` | Busca por significado, opcional, com vetores do Gemini |
 | `armazenamento.py` | Conta, sessões e conversas no SQLite |
-| `frontend/src/App.tsx` | Chat, histórico, perfil e painel Contexto |
+| `frontend/src/App.tsx` | Chat, histórico e perfil |
+| `frontend/src/Entrada.tsx` | Login e cadastro |
+| `frontend/src/Contexto.tsx` | Trechos e ferramentas da última resposta |
 | `frontend/src/fluxo.ts` | Leitura da resposta ao vivo |
 | `frontend/src/Resposta.tsx` | Negrito, listas, tabelas, cards e código com botão de copiar |
 | `frontend/vite.config.ts` | Porta da interface e proxy de `/api` para FastAPI |
@@ -320,7 +333,7 @@ Digite `sair` ou pressione `Ctrl+C` para encerrar. A própria CLI inicia e encer
 ## Limites
 
 - Não há busca na internet: notícias, preços ou mudanças recentes não são verificados pelo agente.
-- O RAG usa palavras e BM25, sem embeddings ou banco vetorial; sinônimos sem palavras em comum podem não ser encontrados.
+- Por padrão, o RAG usa palavras (BM25): sinônimos sem palavras em comum podem não ser encontrados. A busca por significado é opcional.
 - Upload pela interface ainda não é suportado. Arquivos ocultos, links simbólicos, textos inválidos em UTF-8 e textos maiores que 1 MB são ignorados.
 - PDFs: até 10 MB e as primeiras 200 páginas. PDFs digitalizados (só imagem), com senha ou com defeito não geram trechos.
 - Trechos de até 1.800 caracteres e 12 linhas; a ferramenta retorna até 3 trechos por padrão, com limite máximo de 5.
